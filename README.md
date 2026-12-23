@@ -71,11 +71,15 @@ python3 launch.py
 
 See the [web deployment guide](HTML버전/서버배포안내.txt) for server and Docker/HTTPS setup. That guide is currently in Korean. Some internal web components retain the previous `clipsave` name.
 
-## Usage and third-party tools
+## Usage
 
 Use Vitract for content you own or have permission to download and copy. It does not bypass login requirements, DRM, or paid-content restrictions.
 
-yt-dlp, FFmpeg, Node.js, and other bundled tools retain their respective licenses. See [third-party notices](macOS버전/THIRD_PARTY_NOTICES.md). A separate open-source license has not yet been assigned to this repository's own code.
+## License
+
+Vitract's own code is released under the [MIT License](LICENSE).
+
+yt-dlp, FFmpeg, Node.js, and other bundled tools are not covered by it and retain their respective licenses. A built app contains FFmpeg under GPL-3.0-or-later, so read the [third-party notices](macOS버전/THIRD_PARTY_NOTICES.md) before distributing one.
 
 ## Changes
 
