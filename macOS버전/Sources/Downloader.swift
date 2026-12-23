@@ -414,6 +414,11 @@ final class ManagedTool: @unchecked Sendable {
     }
 }
 
+enum ScriptSource: Hashable {
+    case caption(String)
+    case speech(String)
+}
+
 @MainActor
 final class DownloadModel: ObservableObject {
     @Published var urlText = ""
@@ -422,6 +427,7 @@ final class DownloadModel: ObservableObject {
     @Published var captions: [CaptionTrack] = []
     @Published var selectedCaption = ""
     @Published var speechLanguage = "ko-KR"
+    @Published private var prefersSpeech = false
     @Published var postVideoCount = 1
     @Published var postVideoIndex = 1
     /// Library folder; files go to its OutputKind subfolders.
@@ -467,6 +473,25 @@ final class DownloadModel: ObservableObject {
 
     var isBusy: Bool { ["inspecting", "downloading", "converting", "transcribing", "recognizing"].contains(stage) }
     var toolsReady: Bool { tools.ready }
+
+    /// Captions are the default because they are faster; speech is used when chosen or when there are none.
+    var scriptSource: ScriptSource {
+        get { captions.isEmpty || prefersSpeech ? .speech(speechLanguage) : .caption(selectedCaption) }
+        set {
+            switch newValue {
+            case .caption(let id): selectedCaption = id; prefersSpeech = false
+            case .speech(let id): speechLanguage = id; prefersSpeech = true
+            }
+        }
+    }
+
+    func saveScript() {
+        switch scriptSource {
+        case .caption: extractTranscript()
+        case .speech: recognizeTranscript()
+        }
+    }
+
     var canDownload: Bool {
         !isBusy && tools.ready && metadata != nil && inspectedURL != nil && (try? canonicalVideoURL(urlText)) == inspectedURL
     }
@@ -513,6 +538,7 @@ final class DownloadModel: ObservableObject {
         metadata = nil
         captions = []
         selectedCaption = ""
+        prefersSpeech = false
         inspectedURL = nil
         lastOutput = nil
         task = Task<Void, Never> { [weak self] in
@@ -557,7 +583,7 @@ final class DownloadModel: ObservableObject {
                 inspectedURL = url
                 stage = "ready"
                 statusText = "저장할 준비가 되었어요"
-                detailText = "화질과 저장 폴더를 확인한 뒤 MP4로 저장하세요."
+                detailText = ""
                 activeTool = nil
             } catch { finishFailure(error, id: id) }
         }
@@ -615,7 +641,7 @@ final class DownloadModel: ObservableObject {
                 let copyAudio = sourceInfo.audio == nil || audioCodec == "aac"
                 stage = "converting"
                 statusText = copyVideo && copyAudio ? "MP4 파일을 마무리하고 있어요" : "재생하기 편한 MP4로 변환하고 있어요"
-                detailText = copyVideo && copyAudio ? "원본 화질을 유지하며 영상과 소리를 정리합니다." : "H.264 영상과 AAC 소리로 변환합니다. 긴 영상은 시간이 걸릴 수 있어요."
+                detailText = copyVideo && copyAudio ? "" : "긴 영상은 시간이 걸릴 수 있어요."
                 progress = 0.82
                 let staged = scratch.appendingPathComponent("finished.mp4")
                 var encodeArgs = ["-hide_banner", "-nostdin", "-loglevel", "error", "-stats_period", "0.3", "-progress", "pipe:1",
@@ -707,7 +733,7 @@ final class DownloadModel: ObservableObject {
                 }
                 progress = max(progress, 0.3)
                 statusText = "음성 인식을 준비하고 있어요"
-                detailText = "잠시만 기다려 주세요."
+                detailText = ""
                 let audio = SpeechAudio(normal: scratch.appendingPathComponent("speech.wav"), slow: scratch.appendingPathComponent("speech-slow.wav"))
                 // Two runs on purpose: one ffmpeg writing both speeds deadlocks on longer audio.
                 let pcm = ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-n"]
@@ -727,7 +753,7 @@ final class DownloadModel: ObservableObject {
                             self.detailText = "이 언어를 처음 사용할 때 한 번만 필요합니다."
                         case .recognizing(let fraction):
                             self.statusText = "음성을 글로 옮기고 있어요"
-                            self.detailText = "이 Mac에서 처리합니다. 긴 영상은 시간이 걸릴 수 있어요."
+                            self.detailText = "긴 영상은 시간이 걸릴 수 있어요."
                             self.progress = max(self.progress, 0.35 + fraction * 0.63)
                         }
                     }
@@ -767,7 +793,7 @@ final class DownloadModel: ObservableObject {
         activeInvocationID = nil
         stage = "cancelled"
         statusText = "작업을 취소했어요"
-        detailText = "필요할 때 다시 저장할 수 있어요."
+        detailText = ""
         progress = 0
         errorText = nil
     }
@@ -777,7 +803,7 @@ final class DownloadModel: ObservableObject {
         operationID = id
         stage = newStage
         statusText = text
-        detailText = "잠시만 기다려 주세요."
+        detailText = ""
         progress = 0
         errorText = nil
         logText = ""

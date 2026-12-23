@@ -147,6 +147,23 @@ final class BackendSuite {
             catch is DownloadFailure { }
         }
 
+        await test("one script button saves from the chosen source") {
+            try mode("normal")
+            let m = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("script-source")) { _, language, _ in ["spoken \(language)"] }
+            try await ready(m)
+            try expect(m.scriptSource == .caption("ko"), "Captions should be the default")
+            m.saveScript()
+            try await wait("caption source") { !m.isBusy }
+            try expect(String(contentsOf: m.lastOutput!, encoding: .utf8).contains("안녕하세요."), "Caption source not used")
+            m.scriptSource = .speech("ja-JP")
+            try expect(m.scriptSource == .speech("ja-JP"), "Speech choice not kept")
+            m.saveScript()
+            try await wait("speech source") { !m.isBusy }
+            try expect(String(contentsOf: m.lastOutput!, encoding: .utf8).contains("spoken ja-JP"), "Speech source not used")
+            try await ready(m)
+            try expect(m.scriptSource == .caption("ko"), "A new video should start from captions")
+        }
+
         await test("videos and scripts are saved in separate folders") {
             try mode("normal")
             let standard = DownloadModel(toolsDirectory: tools).outputDirectory

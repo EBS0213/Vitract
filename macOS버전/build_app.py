@@ -311,7 +311,7 @@ def build_app(minimum):
     build_icon()
     plist = {"CFBundleExecutable": "Vitract", "CFBundleIdentifier": "local.vitract.desktop",
         "CFBundleName": "Vitract", "CFBundleDisplayName": "Vitract", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.3.1", "CFBundleVersion": "8",
+        "CFBundleShortVersionString": "1.4.0", "CFBundleVersion": "9",
         "CFBundleIconFile": "AppIcon", "LSMinimumSystemVersion": minimum,
         "LSApplicationCategoryType": "public.app-category.video", "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",

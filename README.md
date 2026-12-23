@@ -46,7 +46,7 @@ python3 build_app.py
 
 The builder checks yt-dlp against the official checksum stored in the repository and bundles the required libraries. The output is `build/Vitract.app`, signed ad hoc for local use. It is not an Apple-notarized distribution.
 
-The interface is currently in Korean. To save a video, paste its link, select **영상 확인** (Check video), and then **MP4 저장** (Save MP4). To export captions, select an available caption language and **자막으로 저장 (TXT)** (Save from captions). For videos without captions, choose the spoken language and **음성으로 저장 (TXT)** (Save from speech).
+The interface is currently in Korean. To save a video, paste its link, select **영상 확인** (Check video), and then **영상 저장** (Save video). To save a script, choose captions or speech recognition under **방식** (Method) and select **스크립트 저장** (Save script).
 
 Run the offline checks from `macOS버전/`:
 
@@ -55,7 +55,7 @@ python3 Tests/test_threads.py
 python3 Tests/run_tests.py
 ```
 
-The 10 Threads regression tests cover verified attachment cards, rejected links, post identity, direct-video priority, mixed photo/video selection, bundled TLS trust roots, and connection error classification. The 20 backend tests cover caption export, the speech-to-script flow (with a stand-in recognizer), file collision protection, MP4 conversion, cancellation, connection error messages, and other app behavior using synthetic fixtures. These checks do not guarantee availability across all external platforms.
+The 10 Threads regression tests cover verified attachment cards, rejected links, post identity, direct-video priority, mixed photo/video selection, bundled TLS trust roots, and connection error classification. The 21 backend tests cover caption export, the speech-to-script flow (with a stand-in recognizer), file collision protection, MP4 conversion, cancellation, connection error messages, and other app behavior using synthetic fixtures. These checks do not guarantee availability across all external platforms.
 
 ## Run the web version
 
@@ -78,6 +78,13 @@ Use Vitract for content you own or have permission to download and copy. It does
 yt-dlp, FFmpeg, Node.js, and other bundled tools retain their respective licenses. See [third-party notices](macOS버전/THIRD_PARTY_NOTICES.md). A separate open-source license has not yet been assigned to this repository's own code.
 
 ## Changes
+
+### 1.4.0
+
+- Red interface that matches the projector icon, with less explanatory text.
+- Video and script saving share one layout: same position, size, and controls. Captions and speech recognition are now one **방식** (Method) menu.
+- The save folder has its own highlighted panel.
+- Shortcuts: Command-S saves the video, Shift-Command-S saves the script.
 
 ### 1.3.1
 
