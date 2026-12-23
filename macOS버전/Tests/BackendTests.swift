@@ -89,6 +89,31 @@ final class BackendSuite {
                 catch is DownloadFailure { }
             }
         }
+        await test("copied SNS links with titles, usernames and share codes work") {
+            let accepted = [
+                "https://www.threads.com/@test/post/ABCdef123/video-%EC%95%88%EB%85%95-hello?xmt=x": "https://www.threads.com/@test/post/ABCdef123",
+                "https://www.instagram.com/some.user/reel/ABCdef123/?igsh=x": "https://www.instagram.com/reel/ABCdef123/",
+            ]
+            for (link, result) in accepted { try expect(try canonicalVideoURL(link).absoluteString == result, "Wrong link for \(link)") }
+            for link in ["https://www.facebook.com/share/r/1BMf76tsxW/?mibextid=x", "https://facebook.com/share/v/1BMf76tsxW", "https://fb.watch/7lhKTEuki9/", "https://www.instagram.com/share/reel/ABCdef123"] {
+                try expect(shareLink(link) != nil, "Share link rejected: \(link)")
+            }
+            for link in ["https://fb.watch.evil.test/7lhKTEuki9/", "https://www.facebook.com/share/r/../../login", "https://user:pass@fb.watch/7lhKTEuki9/", "https://www.facebook.com/test"] {
+                try expect(shareLink(link) == nil, "Unsafe share link accepted: \(link)")
+            }
+            try mode("normal")
+            let resolved = "https://www.facebook.com/reel/1384915423466378"
+            let m = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("share"),
+                                  speechRecognizer: { _, _, _ in ["Shared."] }, shareLinkResolver: { _ in URL(string: resolved)! })
+            m.urlText = "https://www.facebook.com/share/r/1BMf76tsxW/"
+            m.inspect()
+            try await wait("share inspect") { !m.isBusy }
+            try expect(m.canDownload && m.urlText == resolved, "Share link was not resolved: \(m.errorText ?? "")")
+            m.recognizeTranscript()
+            try await wait("share script") { !m.isBusy }
+            try expect(m.stage == "completed", "Share script failed: \(m.errorText ?? "")")
+        }
+
         await test("SNS inspection and MP4 publication use the accepted link") {
             try mode("normal")
             for (i, url) in ["https://www.instagram.com/reel/ABCdef123/", "https://x.com/test/status/123456789", "https://www.threads.com/@test/post/ABCdef123"].enumerated() {
@@ -120,6 +145,88 @@ final class BackendSuite {
             let empty = Data("{\"events\":[]}".utf8)
             do { _ = try transcriptText(empty); throw TestFailure.failed("Accepted empty transcript") }
             catch is DownloadFailure { }
+        }
+
+        await test("videos and scripts are saved in separate folders") {
+            try mode("normal")
+            let standard = DownloadModel(toolsDirectory: tools).outputDirectory
+            try expect(standard.path == NSHomeDirectory() + "/Documents/Vitract", "Wrong default library: \(standard.path)")
+            let m = model("library")
+            try await ready(m)
+            let video = try await save(m)
+            m.extractTranscript()
+            try await wait("library script") { !m.isBusy }
+            let folders = try manager.contentsOfDirectory(atPath: m.outputDirectory.path).map(\.precomposedStringWithCanonicalMapping).sorted()
+            try expect(folders == ["스크립트", "영상"], "Library is not sorted by kind: \(folders)")
+            try expect(video.deletingLastPathComponent().lastPathComponent == "영상", "Video in wrong folder")
+            try expect(m.lastOutput?.deletingLastPathComponent().lastPathComponent == "스크립트", "Script in wrong folder")
+        }
+
+        await test("speech recognition saves a script when captions are missing") {
+            try mode("nocaptions")
+            let m = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("speech")) { audio, language, onProgress in
+                let normal = try Data(contentsOf: audio.normal), slow = try Data(contentsOf: audio.slow)
+                let ratio = Double(slow.count) / Double(normal.count)
+                guard normal.prefix(4) == Data("RIFF".utf8), abs(ratio - 1 / SpeechAudio.slowRate) < 0.1, language == "en-US" else { throw TestFailure.failed("Wrong recognizer input") }
+                onProgress(.recognizing(1))
+                return ["First phrase.", "Second phrase."]
+            }
+            try await ready(m)
+            try expect(m.captions.isEmpty && m.speechLanguage == "en-US", "Spoken language not detected")
+            m.recognizeTranscript()
+            try await wait("speech") { !m.isBusy }
+            try expect(m.stage == "completed", "Speech save failed: \(m.errorText ?? "")")
+            let text = try String(contentsOf: m.lastOutput!, encoding: .utf8)
+            try expect(text.contains("영어 · 음성 인식") && text.hasSuffix("First phrase.\nSecond phrase.\n"), "Speech text malformed")
+            let files = try manager.contentsOfDirectory(atPath: m.outputDirectory.path)
+            try expect(files == ["스크립트"], "Audio or scratch files remain: \(files)")
+        }
+
+        await test("ten minutes of audio is converted at both speeds without stalling") {
+            try mode("longspeech")
+            defer { try? mode("nocaptions") }
+            let m = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("long-speech")) { audio, _, _ in
+                func seconds(_ url: URL) throws -> Double { Double(try Data(contentsOf: url).count) / 32_000 }
+                let normal = try seconds(audio.normal), slow = try seconds(audio.slow)
+                guard abs(normal - 600) < 2, abs(slow - 1200) < 4 else { throw TestFailure.failed("Truncated audio: \(normal), \(slow)") }
+                return ["Complete."]
+            }
+            try await ready(m)
+            m.recognizeTranscript()
+            try await wait("long speech") { !m.isBusy }
+            try expect(m.stage == "completed", "Long speech failed: \(m.errorText ?? "")")
+        }
+
+        await test("speech without pauses is cut at quiet points") {
+            var samples = [Int16](repeating: 1000, count: 300)
+            for index in 80..<90 { samples[index] = 0 }
+            let cut = samples.withUnsafeBufferPointer { quietCut($0, longest: 100, window: 10) }
+            try expect((80...90).contains(cut), "Cut missed the quiet point: \(cut)")
+            let rest = samples.prefix(60).withUnsafeBufferPointer { quietCut($0, longest: 100, window: 10) }
+            try expect(rest == 60, "Short audio was split")
+        }
+
+        await test("silent speech result and cancellation publish nothing") {
+            try mode("nocaptions")
+            let silent = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("silent")) { _, _, _ in [] }
+            try await ready(silent)
+            silent.recognizeTranscript()
+            try await wait("silent speech") { !silent.isBusy }
+            try expect(silent.stage == "error" && silent.lastOutput == nil, "Empty speech was saved")
+            let slow = DownloadModel(toolsDirectory: tools, outputDirectory: output.appendingPathComponent("slow")) { _, _, onProgress in
+                onProgress(.recognizing(0.5))
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return ["too late"]
+            }
+            try await ready(slow)
+            slow.recognizeTranscript()
+            try await wait("recognition start") { slow.progress > 0.6 }
+            slow.cancel()
+            try await wait("speech cleanup") {
+                ((try? manager.contentsOfDirectory(atPath: slow.outputDirectory.path)) ?? []).isEmpty
+            }
+            try expect(slow.stage == "cancelled" && slow.lastOutput == nil, "Cancelled speech was saved")
+            try mode("normal")
         }
 
         await test("canonical single-video links and playlist suppression") {
@@ -246,6 +353,27 @@ final class BackendSuite {
             }
             try mode("normal")
             try await ready(model)
+        }
+
+        await test("Threads connection errors do not claim a deleted video") {
+            let model = model("threads-errors")
+            for failureMode in ["threads-tls", "threads-http", "threads-legacy", "threads-network"] {
+                try mode(failureMode)
+                model.urlText = "https://www.threads.com/@test/post/ABCdef123"
+                model.inspect()
+                try await wait("Threads error \(failureMode)") { !model.isBusy }
+                try expect(model.stage == "error" && !model.canDownload, "Connection failure was ignored")
+                let message = model.errorText ?? ""
+                try expect(!message.contains("삭제 또는 공개 상태"), "Connection failure misreported as unavailable video")
+                if failureMode == "threads-tls" {
+                    try expect(message.contains("인증서"), "TLS error has no certificate guidance")
+                } else if failureMode == "threads-network" {
+                    try expect(message.contains("네트워크"), "Network error has no network guidance")
+                } else {
+                    try expect(message.contains("공개 응답"), "HTTP failure has no response guidance")
+                }
+            }
+            try mode("normal")
         }
 
         await test("cancel before process creation cannot affect the next operation") {

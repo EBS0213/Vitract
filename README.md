@@ -10,7 +10,7 @@ Vitract is a video downloader and caption-to-text tool with a native macOS app a
 - Save MP4 files, merge available video and audio, and convert to H.264/AAC when needed.
 - Export available captions as readable TXT transcripts in the macOS app.
 - Resolve supported Instagram attachment cards from Threads links in the macOS app, skipping photo-only items in mixed posts.
-- Choose a destination folder, preserve existing files, and cancel running jobs.
+- Choose a destination folder (macOS default: `Documents/Vitract`, with separate `영상` (videos) and `스크립트` (scripts) folders), preserve existing files, and cancel running jobs.
 
 ## Platform support
 
@@ -21,9 +21,9 @@ Vitract is a video downloader and caption-to-text tool with a native macOS app a
 | Multiple directly attached Threads videos | Video selection | Single-video posts only |
 | Instagram attachment cards shared on Threads | Supported | Not supported |
 | Captions to TXT | Supported | Not supported |
-| Speech recognition for videos without captions | Not supported | Not supported |
+| Speech recognition for videos without captions | Supported on macOS 26+ | Not supported |
 
-Availability depends on each platform's public responses and access restrictions. Transcripts come from existing captions; automatic captions may contain errors. Vitract does not generate or translate scripts, and caption export does not require a paid AI API.
+Availability depends on each platform's public responses and access restrictions. Transcripts come from existing captions or, in the macOS app, on-device speech recognition; both may contain errors. Vitract does not translate scripts, and neither method requires a paid AI API.
 
 ## Repository layout
 
@@ -46,7 +46,7 @@ python3 build_app.py
 
 The builder checks yt-dlp against the official checksum stored in the repository and bundles the required libraries. The output is `build/Vitract.app`, signed ad hoc for local use. It is not an Apple-notarized distribution.
 
-The interface is currently in Korean. To save a video, paste its link, select **영상 확인** (Check video), and then **MP4 저장** (Save MP4). To export captions, select an available caption language and **스크립트 저장 (TXT)** (Save transcript).
+The interface is currently in Korean. To save a video, paste its link, select **영상 확인** (Check video), and then **MP4 저장** (Save MP4). To export captions, select an available caption language and **자막으로 저장 (TXT)** (Save from captions). For videos without captions, choose the spoken language and **음성으로 저장 (TXT)** (Save from speech).
 
 Run the offline checks from `macOS버전/`:
 
@@ -55,7 +55,7 @@ python3 Tests/test_threads.py
 python3 Tests/run_tests.py
 ```
 
-The Threads parser regression suite covers verified attachment cards, rejected links, post identity, direct-video priority, and mixed photo/video selection. The 13 backend tests cover caption export, file collision protection, MP4 conversion, cancellation, and other app behavior using synthetic fixtures. These checks do not guarantee availability across all external platforms.
+The 10 Threads regression tests cover verified attachment cards, rejected links, post identity, direct-video priority, mixed photo/video selection, bundled TLS trust roots, and connection error classification. The 20 backend tests cover caption export, the speech-to-script flow (with a stand-in recognizer), file collision protection, MP4 conversion, cancellation, connection error messages, and other app behavior using synthetic fixtures. These checks do not guarantee availability across all external platforms.
 
 ## Run the web version
 
@@ -79,6 +79,20 @@ yt-dlp, FFmpeg, Node.js, and other bundled tools retain their respective license
 
 ## Changes
 
+### 1.3.1
+
+- New app icon: a white film projector on red.
+
+### 1.3.0
+
+- Create TXT scripts from speech for videos without captions, using on-device recognition (Korean, English, Japanese, Simplified Chinese).
+
+### 1.2.3
+
+- Load the bundled certifi trust roots for Threads HTTPS connections in the frozen macOS downloader, preserving certificate and hostname verification.
+- Distinguish TLS, network, and HTTP failures instead of presenting connection failures as deleted or unavailable videos.
+- Add regression coverage for the packaged trust store and user-facing connection error messages.
+
 ### 1.2.2
 
 - Resolve verified Instagram attachment cards from public Threads embeds while keeping the original Threads link as the app input.
@@ -97,4 +111,4 @@ yt-dlp, FFmpeg, Node.js, and other bundled tools retain their respective license
 
 - Replace YouTube-only URL validation with platform-specific validation in the macOS app.
 - Bundle a public Threads video extractor.
-- Offer original quality for social posts that do not provide video dimensions. Use individual post URLs instead of profiles, lists, or shortened share links.
+- Offer original quality for social posts that do not provide video dimensions. Use individual post URLs instead of profiles or lists. The macOS app also accepts Facebook share links (`facebook.com/share/…`, `fb.watch`).

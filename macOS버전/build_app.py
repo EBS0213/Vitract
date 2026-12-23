@@ -259,15 +259,22 @@ for size in [16, 32, 128, 256, 512] {
         image.lockFocus()
         let ctx = NSGraphicsContext.current!.cgContext
         ctx.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
-        let bg = NSBezierPath(roundedRect: NSRect(x: 48, y: 48, width: 928, height: 928), xRadius: 220, yRadius: 220)
-        NSColor(calibratedRed: 0.035, green: 0.16, blue: 0.19, alpha: 1).setFill(); bg.fill()
-        let mark = NSBezierPath()
-        mark.lineWidth = 108; mark.lineCapStyle = .round; mark.lineJoinStyle = .round
-        mark.move(to: NSPoint(x: 270, y: 735)); mark.line(to: NSPoint(x: 490, y: 280)); mark.line(to: NSPoint(x: 760, y: 735))
-        NSColor(calibratedRed: 0.16, green: 0.88, blue: 0.76, alpha: 1).setStroke(); mark.stroke()
-        let line = NSBezierPath(); line.lineWidth = 38; line.lineCapStyle = .round
-        line.move(to: NSPoint(x: 655, y: 290)); line.line(to: NSPoint(x: 795, y: 290))
-        NSColor.white.setStroke(); line.stroke()
+        let bg = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 186, yRadius: 186)
+        let top = NSColor(srgbRed: 0.96, green: 0.23, blue: 0.22, alpha: 1)
+        let bottom = NSColor(srgbRed: 0.80, green: 0.07, blue: 0.11, alpha: 1)
+        NSGradient(starting: bottom, ending: top)!.draw(in: bg, angle: 90)
+        // A film projector: two solid reels, the body, and the lens, separated by even gaps.
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 226, y: 534, width: 224, height: 224)).fill()
+        NSBezierPath(ovalIn: NSRect(x: 471, y: 534, width: 188, height: 188)).fill()
+        NSBezierPath(roundedRect: NSRect(x: 224, y: 262, width: 440, height: 250), xRadius: 48, yRadius: 48).fill()
+        let lens = CGMutablePath()
+        lens.move(to: CGPoint(x: 800, y: 387))
+        lens.addArc(tangent1End: CGPoint(x: 800, y: 478), tangent2End: CGPoint(x: 686, y: 387), radius: 22)
+        lens.addArc(tangent1End: CGPoint(x: 686, y: 387), tangent2End: CGPoint(x: 800, y: 296), radius: 22)
+        lens.addArc(tangent1End: CGPoint(x: 800, y: 296), tangent2End: CGPoint(x: 800, y: 387), radius: 22)
+        lens.closeSubpath()
+        ctx.addPath(lens); ctx.fillPath()
         image.unlockFocus()
         let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
         let suffix = scale == 1 ? "" : "@2x"
@@ -304,10 +311,12 @@ def build_app(minimum):
     build_icon()
     plist = {"CFBundleExecutable": "Vitract", "CFBundleIdentifier": "local.vitract.desktop",
         "CFBundleName": "Vitract", "CFBundleDisplayName": "Vitract", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "1.2.2", "CFBundleVersion": "5",
+        "CFBundleShortVersionString": "1.3.1", "CFBundleVersion": "8",
         "CFBundleIconFile": "AppIcon", "LSMinimumSystemVersion": minimum,
         "LSApplicationCategoryType": "public.app-category.video", "NSHighResolutionCapable": True,
-        "NSPrincipalClass": "NSApplication", "NSHumanReadableCopyright": "© 2026 Vitract. Third-party notices included."}
+        "NSPrincipalClass": "NSApplication",
+        "NSDocumentsFolderUsageDescription": "영상과 스크립트를 문서의 Vitract 폴더에 저장합니다.",
+        "NSSpeechRecognitionUsageDescription": "영상의 말소리를 이 Mac에서 글로 옮겨 스크립트로 저장합니다.", "NSHumanReadableCopyright": "© 2026 Vitract. Third-party notices included."}
     write_if_changed(CONTENTS / "Info.plist", plistlib.dumps(plist, sort_keys=True))
     write_if_changed(CONTENTS / "PkgInfo", b"APPL????")
     run(["/usr/bin/codesign", "--force", "--sign", "-", APP])

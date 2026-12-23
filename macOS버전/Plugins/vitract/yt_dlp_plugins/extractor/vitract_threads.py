@@ -170,7 +170,16 @@ def _fetch_embed(url, timeout_seconds):
     p = urlsplit(url)
     if p.scheme != 'https' or p.hostname != 'www.threads.com' or not p.path.endswith('/embed'):
         raise ThreadsError('Invalid Threads embed URL.', 'threads_invalid_url')
-    conn = http.client.HTTPSConnection(p.hostname, 443, timeout=timeout, context=ssl.create_default_context())
+    context = ssl.create_default_context()
+    # The frozen yt-dlp Python has no system CA file on some Macs. Use its
+    # bundled trust roots as well, keeping hostname/certificate verification on.
+    try:
+        import certifi
+    except ImportError:
+        pass  # Standalone Python can continue using its system trust roots.
+    else:
+        context.load_verify_locations(cafile=certifi.where())
+    conn = http.client.HTTPSConnection(p.hostname, 443, timeout=timeout, context=context)
     def connect_public(address, connect_timeout, source_address=None):
         # Pin the actual connection to a checked address, retaining TLS hostname verification.
         try: addresses = socket.getaddrinfo(address[0], address[1], type=socket.SOCK_STREAM)
@@ -196,7 +205,7 @@ def _fetch_embed(url, timeout_seconds):
         response = conn.getresponse()
         # Refuse redirects, login walls, and throttled responses; no retry with cookies.
         if response.status != 200:
-            raise ThreadsError('Public Threads video unavailable.')
+            raise ThreadsError(f'Threads embed request failed (HTTP {response.status}).', 'threads_http_error')
         if 'text/html' not in response.getheader('Content-Type', '').lower():
             raise ThreadsError('Invalid Threads response.')
         length = response.getheader('Content-Length')
@@ -217,8 +226,12 @@ def _fetch_embed(url, timeout_seconds):
         return b''.join(parts).decode('utf-8', errors='strict')
     except ThreadsError:
         raise
-    except (OSError, ValueError, UnicodeError, http.client.HTTPException) as error:
-        raise ThreadsError('Public Threads video unavailable.') from error
+    except ssl.SSLCertVerificationError as error:
+        raise ThreadsError('Threads TLS certificate verification failed.', 'threads_tls_error') from error
+    except (OSError, http.client.HTTPException) as error:
+        raise ThreadsError('Threads network connection failed.', 'threads_network_error') from error
+    except (ValueError, UnicodeError) as error:
+        raise ThreadsError('Invalid Threads response.', 'threads_invalid_response') from error
     finally:
         conn.close()
 

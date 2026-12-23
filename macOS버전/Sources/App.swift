@@ -168,18 +168,33 @@ struct MainView: View {
                 }.font(.system(size: 12))
             }
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("스크립트 추출").font(.system(size: 13, weight: .semibold))
-                    Spacer()
-                    if !model.captions.isEmpty {
+                Text("스크립트 추출").font(.system(size: 13, weight: .semibold))
+                if !model.captions.isEmpty {
+                    HStack {
+                        Text("영상 자막").font(.system(size: 12))
+                        Spacer()
                         Picker("자막 언어", selection: $model.selectedCaption) {
                             ForEach(model.captions) { track in Text(track.label).tag(track.id) }
                         }.frame(width: 230).disabled(model.isBusy)
-                        Button("스크립트 저장 (TXT)") { model.extractTranscript() }
+                        Button("자막으로 저장 (TXT)") { model.extractTranscript() }
                             .disabled(!model.canDownload).buttonStyle(.borderedProminent)
                     }
                 }
-                Text(model.captions.isEmpty ? "제공되는 자막이 없어 스크립트를 추출할 수 없습니다." : "영상 다운로드 없이 자막을 텍스트로 저장합니다. 자동 자막에는 오인식이 있을 수 있습니다.")
+                HStack {
+                    Text("음성 인식").font(.system(size: 12))
+                    Spacer()
+                    Picker("말하는 언어", selection: $model.speechLanguage) {
+                        ForEach(speechLanguages) { language in Text(language.label).tag(language.id) }
+                    }.frame(width: 230).disabled(model.isBusy)
+                    if model.captions.isEmpty {
+                        Button("음성으로 저장 (TXT)") { model.recognizeTranscript() }
+                            .disabled(!model.canDownload).buttonStyle(.borderedProminent)
+                    } else {
+                        Button("음성으로 저장 (TXT)") { model.recognizeTranscript() }
+                            .disabled(!model.canDownload).buttonStyle(.bordered)
+                    }
+                }
+                Text(model.captions.isEmpty ? "제공되는 자막이 없는 영상입니다. 영상의 말소리를 이 Mac에서 인식해 텍스트로 저장합니다." : "자막 저장이 더 빠릅니다. 자막이 부정확하면 음성 인식을 사용해 보세요. 두 방식 모두 오인식이 있을 수 있습니다.")
                     .font(.system(size: 11)).foregroundStyle(muted)
             }
             Divider().overlay(canvas)
@@ -199,6 +214,7 @@ struct MainView: View {
                         Button("변경") { model.chooseDirectory() }.buttonStyle(.link).font(.system(size: 11)).disabled(model.isBusy)
                     }.frame(height: 24)
                     Text(model.outputDirectory.path).font(.system(size: 10)).foregroundStyle(muted).lineLimit(1).truncationMode(.middle).help(model.outputDirectory.path)
+                    Text("영상과 스크립트 폴더로 나누어 저장").font(.system(size: 10)).foregroundStyle(muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Button { model.download() } label: {
                     Label("MP4 저장", systemImage: "arrow.down.to.line").font(.system(size: 14, weight: .semibold))

@@ -92,20 +92,27 @@ func canonicalVideoURL(_ input: String) throws -> URL {
     if !value.contains("://") { value = "https://" + value }
     guard let c = URLComponents(string: value), ["http", "https"].contains(c.scheme ?? ""),
           c.user == nil, c.password == nil, c.port == nil || c.port == 443,
-          let host = c.host?.lowercased(), !c.percentEncodedPath.contains("%"), !c.path.contains("\\") else {
+          let host = c.host?.lowercased() else {
         throw DownloadFailure.message("올바른 영상 게시물 링크를 입력해 주세요.")
     }
-    let path = c.path
+    // Threads appends a readable title (often percent-encoded Korean) after the post ID; drop it.
+    let isThreads = ["threads.com", "www.threads.com", "threads.net", "www.threads.net"].contains(host)
+    let path = isThreads
+        ? c.percentEncodedPath.replacingOccurrences(of: "^(/@[^/%]+/post/[^/%]+)/[A-Za-z0-9%_-]*/?$", with: "$1", options: .regularExpression)
+        : c.percentEncodedPath
+    guard !path.contains("%"), !path.contains("\\") else {
+        throw DownloadFailure.message("올바른 영상 게시물 링크를 입력해 주세요.")
+    }
     func matches(_ pattern: String) -> Bool { path.range(of: pattern, options: .regularExpression) != nil }
     var target: String?
-    if ["instagram.com", "www.instagram.com"].contains(host), matches("^/(p|reel|reels|tv)/[A-Za-z0-9_-]{5,64}/?$") {
-        target = "https://www.instagram.com" + path
+    if ["instagram.com", "www.instagram.com"].contains(host), matches("^(/[A-Za-z0-9._]{1,30})?/(p|reel|reels|tv)/[A-Za-z0-9_-]{5,64}/?$") {
+        let post = path.split(separator: "/").suffix(2).joined(separator: "/")
+        target = "https://www.instagram.com/" + post + "/"
     } else if ["x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com"].contains(host),
               matches("^/[A-Za-z0-9_]+/status/[0-9]+(/video/[0-9]+)?/?$") {
         target = "https://x.com" + path
-    } else if ["threads.com", "www.threads.com", "threads.net", "www.threads.net"].contains(host),
-              matches("^/@[A-Za-z0-9._]{1,30}/post/[A-Za-z0-9_-]{5,64}(/media)?/?$") {
-        target = "https://www.threads.com" + path.replacingOccurrences(of: "/media/?$", with: "", options: .regularExpression)
+    } else if isThreads, matches("^/@[A-Za-z0-9._]{1,30}/post/[A-Za-z0-9_-]{5,64}/?$") {
+        target = "https://www.threads.com" + path
         if let index = c.queryItems?.first(where: { $0.name == "vitract_video" })?.value, let n = Int(index), n > 0, n <= 100 {
             target! += "?vitract_video=\(n)"
         }
@@ -115,9 +122,62 @@ func canonicalVideoURL(_ input: String) throws -> URL {
                 v.range(of: "^[0-9]+$", options: .regularExpression) != nil { target = "https://www.facebook.com/watch/?v=" + v }
     }
     guard let target, let url = URL(string: target) else {
-        throw DownloadFailure.message("YouTube · Instagram · Threads · X · Facebook의 개별 영상 게시물 링크를 넣어 주세요. 프로필·목록·단축 공유 링크는 지원하지 않습니다.")
+        throw DownloadFailure.message("YouTube · Instagram · Threads · X · Facebook의 개별 영상 게시물 링크를 넣어 주세요. 프로필·목록 링크는 지원하지 않습니다.")
     }
     return url
+}
+
+/// Links made by the Share button carry an opaque code; only the platform knows the post behind it.
+func shareLink(_ input: String) -> URL? {
+    var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !value.contains("://") { value = "https://" + value }
+    guard let c = URLComponents(string: value), ["http", "https"].contains(c.scheme ?? ""),
+          c.user == nil, c.password == nil, c.port == nil || c.port == 443, let host = c.host?.lowercased() else { return nil }
+    let pattern: String, target: String
+    switch host {
+    case "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com":
+        (pattern, target) = ("^/share/([rvp]/)?[A-Za-z0-9_-]{5,64}/?$", "www.facebook.com")
+    case "instagram.com", "www.instagram.com":
+        (pattern, target) = ("^/share/((reel|p)/)?[A-Za-z0-9_-]{5,64}/?$", "www.instagram.com")
+    case "fb.watch", "www.fb.watch":
+        (pattern, target) = ("^/[A-Za-z0-9_-]{5,64}/?$", "fb.watch")
+    default: return nil
+    }
+    let path = c.percentEncodedPath
+    guard path.range(of: pattern, options: .regularExpression) != nil else { return nil }
+    return URL(string: "https://\(target)\(path.hasSuffix("/") ? path : path + "/")")
+}
+
+typealias ShareLinkResolver = @Sendable (URL) async throws -> URL
+
+/// Reads redirects one at a time, so a share link can never lead outside the supported platforms.
+@Sendable
+func resolveShareLink(_ link: URL) async throws -> URL {
+    final class StopAtRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.finishTasksAndInvalidate() }
+    var next = link
+    for _ in 0..<3 {
+        let response: URLResponse
+        do {
+            var request = URLRequest(url: next, timeoutInterval: 20)
+            request.setValue("Vitract", forHTTPHeaderField: "User-Agent")
+            (_, response) = try await session.data(for: request, delegate: StopAtRedirect())
+        } catch {
+            try Task.checkCancellation()
+            throw DownloadFailure.message("공유 링크를 확인하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.")
+        }
+        guard let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode),
+              let location = http.value(forHTTPHeaderField: "Location"),
+              let target = URL(string: location, relativeTo: next)?.absoluteURL else { break }
+        if let video = try? canonicalVideoURL(target.absoluteString) { return video }
+        guard let again = shareLink(target.absoluteString) else { break }
+        next = again
+    }
+    throw DownloadFailure.message("공유 링크에서 공개 영상을 찾지 못했습니다. 삭제되었거나 로그인이 필요한 게시물일 수 있습니다. 영상을 브라우저에서 연 뒤 주소창의 링크를 넣어 보세요.")
 }
 
 func safeVideoFilename(_ title: String, videoID: String) -> String {
@@ -137,6 +197,19 @@ func safeVideoFilename(_ title: String, videoID: String) -> String {
 }
 
 /// Both paths are on the chosen output volume. RENAME_EXCL is atomic and never replaces a file.
+/// Saved files are sorted by kind inside the chosen library folder.
+enum OutputKind: String {
+    case video = "영상"
+    case script = "스크립트"
+
+    /// Created only when there is a finished file to save, so failed runs leave no empty folders.
+    func prepareFolder(in library: URL) throws -> URL {
+        let folder = library.appendingPathComponent(rawValue, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+}
+
 func publishMP4Exclusively(staged: URL, directory: URL, filename: String) throws -> URL {
     let base = (filename as NSString).deletingPathExtension
     let ext = (filename as NSString).pathExtension
@@ -348,8 +421,10 @@ final class DownloadModel: ObservableObject {
     @Published var selectedHeight = 1080
     @Published var captions: [CaptionTrack] = []
     @Published var selectedCaption = ""
+    @Published var speechLanguage = "ko-KR"
     @Published var postVideoCount = 1
     @Published var postVideoIndex = 1
+    /// Library folder; files go to its OutputKind subfolders.
     @Published var outputDirectory: URL
     @Published var stage = "idle"
     @Published var statusText = "영상 링크를 붙여 넣어 주세요"
@@ -359,23 +434,29 @@ final class DownloadModel: ObservableObject {
     @Published var errorText: String?
     @Published var logText = ""
 
+    // New key: locations saved before the Vitract library folder existed must not override it.
+    private static let libraryKey = "libraryDirectory"
     private let tools: ToolLocations
+    private let speechRecognizer: SpeechRecognizer
+    private let shareLinkResolver: ShareLinkResolver
     private var inspectedURL: URL?
     private var operationID = UUID()
     private var task: Task<Void, Never>?
     private var activeTool: ManagedTool?
     private var activeInvocationID: UUID?
 
-    init(toolsDirectory: URL? = nil, outputDirectory initialOutputDirectory: URL? = nil) {
+    init(toolsDirectory: URL? = nil, outputDirectory initialOutputDirectory: URL? = nil,
+         speechRecognizer: @escaping SpeechRecognizer = recognizeSpeechOnDevice,
+         shareLinkResolver: @escaping ShareLinkResolver = resolveShareLink) {
+        self.shareLinkResolver = shareLinkResolver
+        self.speechRecognizer = speechRecognizer
         tools = ToolLocations(directoryOverride: toolsDirectory)
-        let defaults = UserDefaults.standard
-        let legacyDefaults = UserDefaults(suiteName: "local.clipdock.videosaver")
         if let initialOutputDirectory {
             outputDirectory = initialOutputDirectory
-        } else if let saved = defaults.string(forKey: "outputDirectory") ?? legacyDefaults?.string(forKey: "outputDirectory") {
+        } else if let saved = UserDefaults.standard.string(forKey: Self.libraryKey) {
             outputDirectory = URL(fileURLWithPath: saved, isDirectory: true)
         } else {
-            outputDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/영상저장", isDirectory: true)
+            outputDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Vitract", isDirectory: true)
         }
         if !tools.ready {
             stage = "error"
@@ -384,7 +465,7 @@ final class DownloadModel: ObservableObject {
         }
     }
 
-    var isBusy: Bool { ["inspecting", "downloading", "converting", "transcribing"].contains(stage) }
+    var isBusy: Bool { ["inspecting", "downloading", "converting", "transcribing", "recognizing"].contains(stage) }
     var toolsReady: Bool { tools.ready }
     var canDownload: Bool {
         !isBusy && tools.ready && metadata != nil && inspectedURL != nil && (try? canonicalVideoURL(urlText)) == inspectedURL
@@ -406,7 +487,7 @@ final class DownloadModel: ObservableObject {
         panel.directoryURL = outputDirectory
         if panel.runModal() == .OK, let url = panel.url {
             outputDirectory = url
-            UserDefaults.standard.set(url.path, forKey: "outputDirectory")
+            UserDefaults.standard.set(url.path, forKey: Self.libraryKey)
         }
     }
 
@@ -424,8 +505,9 @@ final class DownloadModel: ObservableObject {
 
     func inspect() {
         guard !isBusy, tools.ready, let ytdlp = tools.ytdlp else { return }
-        let url: URL
-        do { url = try canonicalVideoURL(urlText) }
+        let shared = shareLink(urlText)
+        let direct: URL?
+        do { direct = shared == nil ? try canonicalVideoURL(urlText) : nil }
         catch { fail(error); return }
         let id = begin(stage: "inspecting", text: "영상 정보를 확인하고 있어요")
         metadata = nil
@@ -436,6 +518,12 @@ final class DownloadModel: ObservableObject {
         task = Task<Void, Never> { [weak self] in
             guard let self else { return }
             do {
+                let url: URL
+                if let direct { url = direct } else {
+                    url = try await shareLinkResolver(shared!)
+                    try ensureCurrent(id)
+                    urlText = url.absoluteString // Later saves compare this field with the inspected link.
+                }
                 let result = try await runTool(ytdlp, commonArguments() + ["--dump-single-json", "--skip-download", "--", url.absoluteString], id: id, metadataOnly: true)
                 try check(result)
                 guard operationID == id else { return }
@@ -449,6 +537,8 @@ final class DownloadModel: ObservableObject {
                 postVideoIndex = json["vitract_video_index"] as? Int ?? 1
                 captions = captionTracks(json)
                 selectedCaption = captions.first?.id ?? ""
+                if let spoken = (json["language"] as? String)?.lowercased().prefix(2),
+                   let match = speechLanguages.first(where: { $0.id.hasPrefix(spoken) }) { speechLanguage = match.id }
                 let formats = json["formats"] as? [[String: Any]] ?? []
                 var heights = Array(Set(formats.compactMap { format -> Int? in
                     guard let codec = format["vcodec"] as? String, codec != "none", !codec.isEmpty,
@@ -551,7 +641,7 @@ final class DownloadModel: ObservableObject {
                 }
                 try ensureCurrent(id)
                 let videoID = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value ?? url.lastPathComponent
-                let output = try publishMP4Exclusively(staged: staged, directory: directory, filename: safeVideoFilename(video.title, videoID: videoID))
+                let output = try publishMP4Exclusively(staged: staged, directory: OutputKind.video.prepareFolder(in: directory), filename: safeVideoFilename(video.title, videoID: videoID))
                 lastOutput = output
                 progress = 1
                 stage = "completed"
@@ -585,19 +675,87 @@ final class DownloadModel: ObservableObject {
                     throw DownloadFailure.message("이 영상의 자막을 가져오지 못했습니다. 자막 제공 상태를 확인해 주세요.")
                 }
                 let body = try transcriptText(Data(contentsOf: caption))
-                let text = "\(video.title)\n\(url.absoluteString)\n\(track.label)\n\n" + body
-                let staged = scratch.appendingPathComponent("script.txt")
-                try text.write(to: staged, atomically: true, encoding: .utf8)
-                try ensureCurrent(id)
-                let videoID = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value ?? url.lastPathComponent
-                let stem = (safeVideoFilename(video.title, videoID: videoID) as NSString).deletingPathExtension
-                lastOutput = try publishMP4Exclusively(staged: staged, directory: directory, filename: stem + " 스크립트.txt")
-                progress = 1
-                stage = "completed"
-                statusText = "스크립트 저장이 완료됐어요"
-                detailText = lastOutput?.lastPathComponent ?? ""
+                try publishTranscript(body, source: track.label, video: video, url: url, scratch: scratch, directory: directory, id: id)
             } catch { finishFailure(error, id: id) }
         }
+    }
+
+    /// Downloads only the audio, then recognizes it on this Mac. Works without captions.
+    func recognizeTranscript() {
+        guard canDownload, let video = metadata, let url = inspectedURL,
+              let ytdlp = tools.ytdlp, let ffmpeg = tools.ffmpeg,
+              let language = speechLanguages.first(where: { $0.id == speechLanguage }) else { return }
+        let directory = outputDirectory
+        let id = begin(stage: "recognizing", text: "영상의 소리를 가져오고 있어요")
+        lastOutput = nil
+        task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            let manager = FileManager.default
+            let scratch = directory.appendingPathComponent(".스크립트-\(UUID().uuidString)", isDirectory: true)
+            defer { try? manager.removeItem(at: scratch) }
+            do {
+                try manager.createDirectory(at: scratch, withIntermediateDirectories: true)
+                let downloaded = try await runTool(ytdlp, commonArguments() + [
+                    "--no-simulate", "--progress", "--newline", "--progress-delta", "0.3",
+                    "--concurrent-fragments", "4", "-f", "ba/b/bv*",
+                    "--progress-template", "download:__DOWNLOAD__%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j",
+                    "-o", scratch.appendingPathComponent("source.%(ext)s").path, "--", url.absoluteString], id: id)
+                try check(downloaded)
+                let files = try manager.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)
+                guard let source = files.first(where: { $0.lastPathComponent.hasPrefix("source.") && $0.pathExtension != "part" }) else {
+                    throw DownloadFailure.message("영상의 소리를 가져오지 못했습니다.")
+                }
+                progress = max(progress, 0.3)
+                statusText = "음성 인식을 준비하고 있어요"
+                detailText = "잠시만 기다려 주세요."
+                let audio = SpeechAudio(normal: scratch.appendingPathComponent("speech.wav"), slow: scratch.appendingPathComponent("speech-slow.wav"))
+                // Two runs on purpose: one ffmpeg writing both speeds deadlocks on longer audio.
+                let pcm = ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-n"]
+                let quiet = ["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]
+                let converted = try await runTool(ffmpeg, quiet + [source.path, "-map", "0:a:0", "-vn"] + pcm + [audio.normal.path], id: id)
+                if converted.status != 0, converted.errorOutput.contains("matches no streams") {
+                    throw DownloadFailure.message("소리가 없는 영상이라 스크립트를 만들 수 없습니다.")
+                }
+                try check(converted)
+                try check(try await runTool(ffmpeg, quiet + [audio.normal.path, "-af", "atempo=\(SpeechAudio.slowRate)"] + pcm + [audio.slow.path], id: id))
+                let phrases = try await speechRecognizer(audio, language.id) { [weak self] update in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.operationID == id, self.stage == "recognizing" else { return }
+                        switch update {
+                        case .installingModel:
+                            self.statusText = "\(language.label) 음성 인식 모델을 받고 있어요"
+                            self.detailText = "이 언어를 처음 사용할 때 한 번만 필요합니다."
+                        case .recognizing(let fraction):
+                            self.statusText = "음성을 글로 옮기고 있어요"
+                            self.detailText = "이 Mac에서 처리합니다. 긴 영상은 시간이 걸릴 수 있어요."
+                            self.progress = max(self.progress, 0.35 + fraction * 0.63)
+                        }
+                    }
+                }
+                try ensureCurrent(id)
+                guard !phrases.isEmpty else {
+                    throw DownloadFailure.message("인식된 말소리가 없습니다. 영상에서 사용하는 언어를 골랐는지 확인해 주세요.")
+                }
+                try publishTranscript(phrases.joined(separator: "\n") + "\n", source: "\(language.label) · 음성 인식",
+                                      video: video, url: url, scratch: scratch, directory: directory, id: id)
+            } catch { finishFailure(error, id: id) }
+        }
+    }
+
+    private func publishTranscript(_ body: String, source: String, video: VideoMetadata, url: URL,
+                                   scratch: URL, directory: URL, id: UUID) throws {
+        let text = "\(video.title)\n\(url.absoluteString)\n\(source)\n\n" + body
+        let staged = scratch.appendingPathComponent("script.txt")
+        try text.write(to: staged, atomically: true, encoding: .utf8)
+        try ensureCurrent(id)
+        let videoID = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value ?? url.lastPathComponent
+        let stem = (safeVideoFilename(video.title, videoID: videoID) as NSString).deletingPathExtension
+        lastOutput = try publishMP4Exclusively(staged: staged, directory: OutputKind.script.prepareFolder(in: directory), filename: stem + " 스크립트.txt")
+        progress = 1
+        stage = "completed"
+        statusText = "스크립트 저장이 완료됐어요"
+        detailText = lastOutput?.lastPathComponent ?? ""
+        activeTool = nil
     }
 
     func cancel() {
@@ -691,7 +849,7 @@ final class DownloadModel: ObservableObject {
            let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let downloaded = (info["downloaded_bytes"] as? NSNumber)?.doubleValue ?? 0
             let total = (info["total_bytes"] as? NSNumber)?.doubleValue ?? (info["total_bytes_estimate"] as? NSNumber)?.doubleValue ?? 0
-            if total > 0 { progress = max(progress, min(0.79, downloaded / total * 0.78)) }
+            if total > 0 { progress = max(progress, min(0.79, downloaded / total * (stage == "recognizing" ? 0.3 : 0.78))) }
             let size = ByteCountFormatter.string(fromByteCount: Int64(downloaded), countStyle: .file)
             var text = "\(size) 다운로드"
             if let speed = (info["speed"] as? NSNumber)?.doubleValue, speed > 0 {
@@ -721,7 +879,11 @@ final class DownloadModel: ObservableObject {
             if !detail.isEmpty { logText = String((logText + "\n" + detail).suffix(40_000)) }
             let lower = detail.lowercased()
             let message: String
-            if lower.contains("no public video found in threads embed") {
+            if lower.contains("certificate verify failed") || lower.contains("certificate verification failed") {
+                message = "Threads 보안 연결의 인증서를 확인하지 못했습니다. 앱 업데이트 또는 Mac의 날짜와 네트워크 설정을 확인해 주세요."
+            } else if lower.contains("threads embed request failed") || lower.contains("public threads video unavailable") {
+                message = "Threads 공개 응답을 가져오지 못했습니다. 잠시 후 다시 시도해 주세요. 이 오류만으로 영상 삭제 여부를 확인할 수는 없습니다."
+            } else if lower.contains("no public video found in threads embed") {
                 message = "Threads 공개 응답에서 영상을 찾지 못했습니다. 게시물에 직접 첨부된 영상인지 확인해 주세요."
             } else if lower.contains("threads shared post has no public video") {
                 message = "Threads에 연결된 원본 게시물에서 다운로드 가능한 영상을 찾지 못했습니다."

@@ -34,6 +34,7 @@ def main():
         compile_command = ["swiftc", "-parse-as-library", "-module-cache-path",
                            str(module_cache),
                            str(PROJECT / "Sources" / "Downloader.swift"),
+                           str(PROJECT / "Sources" / "SpeechTranscription.swift"),
                            str(TESTS / "BackendTests.swift"), "-o", str(executable),
                            "-framework", "AppKit", "-framework", "SwiftUI"]
         subprocess.run(compile_command, check=True)

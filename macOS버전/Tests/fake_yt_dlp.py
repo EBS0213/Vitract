@@ -21,6 +21,16 @@ if mode == "fail":
     print("ERROR: Fixture download deliberately failed", file=sys.stderr)
     sys.exit(1)
 
+if mode in ("threads-tls", "threads-http", "threads-legacy", "threads-network"):
+    messages = {
+        "threads-tls": "Threads TLS certificate verification failed.",
+        "threads-http": "Threads embed request failed (HTTP 429).",
+        "threads-legacy": "Public Threads video unavailable.",
+        "threads-network": "Threads network connection failed.",
+    }
+    print("ERROR: [VitractThreads] " + messages[mode], file=sys.stderr)
+    sys.exit(1)
+
 if mode == "hang":
     # A real process tree lets the test detect cancellation that only kills
     # yt-dlp's direct process and leaves its media subprocess running.
@@ -52,6 +62,11 @@ metadata = {
 title_file = ROOT / "title.txt"
 if title_file.exists():
     metadata["title"] = title_file.read_text()
+
+if mode in ("nocaptions", "longspeech"):
+    metadata["subtitles"] = {}
+    metadata["automatic_captions"] = {}
+    metadata["language"] = "en"
 
 if mode == "live":
     metadata["is_live"] = True
@@ -88,7 +103,12 @@ directory = option("--paths", "-P")
 if directory and not destination.is_absolute():
     destination = Path(directory) / destination
 destination.parent.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(ROOT / "synthetic-av1-opus.mp4", destination)
+if mode == "longspeech":
+    # Long enough to expose stalls in the audio conversion that short clips hide.
+    subprocess.run([ROOT / "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "sine=frequency=220:sample_rate=48000:duration=600", "-c:a", "aac", destination], check=True)
+else:
+    shutil.copyfile(ROOT / "synthetic-av1-opus.mp4", destination)
 print("[download] 100.0% of 20.0KiB at 1.0MiB/s ETA 00:00", flush=True)
 for index, argument in enumerate(args):
     if argument in ("--print", "-O") and index + 1 < len(args):
